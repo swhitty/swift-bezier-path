@@ -1,14 +1,14 @@
 //
 //  BezierPathTests.swift
-//  BezierPath
+//  swift-bezier-path
 //
-//  Created by Simon Whitty on 6/8/22.
+//  Created by Simon Whitty on 7/8/22.
 //  Copyright 2022 Simon Whitty
 //
 //  Distributed under the permissive zlib license
 //  Get the latest version from here:
 //
-//  https://github.com/swhitty/BezierPath
+//  https://github.com/swhitty/swift-bezier-path
 //
 //  This software is provided 'as-is', without any express or implied
 //  warranty.  In no event will the authors be held liable for any damages
@@ -29,12 +29,72 @@
 //  3. This notice may not be removed or altered from any source distribution.
 //
 
-import XCTest
+import Testing
+@testable import BezierPath
 
-final class BezierPathTests: XCTestCase {
-    
-    func testPath() {
-        XCTAssertTrue(true)
+struct BezierPathTests {
+
+    private let square: [BezierPath.Segment] = [
+        .move(to: Point(0, 0)),
+        .line(to: Point(10, 0)),
+        .line(to: Point(10, 10)),
+        .curve(to: Point(0, 10), control1: Point(7, 14), control2: Point(3, 14)),
+        .close,
+    ]
+
+    @Test
+    func iteratesSegmentsInOrder() {
+        let path = BezierPath(segments: square)
+        var visited: [BezierPath.Segment] = []
+        for segment in path {
+            visited.append(segment)
+        }
+        #expect(visited == square)
+        // Values are read first: #expect can't capture a ~Copyable subject.
+        let (count, underestimated) = (path.count, path.underestimatedCount)
+        #expect(count == square.count)
+        #expect(underestimated == square.count)
     }
-    
+
+    @Test
+    func segmentsSpanMatchesAppends() {
+        var path = BezierPath(capacity: 4)
+        path.move(to: Point(1, 2))
+        path.line(to: Point(3, 4))
+        path.curve(to: Point(5, 6), control1: Point(7, 8), control2: Point(9, 10))
+        path.close()
+
+        let expected: [BezierPath.Segment] = [
+            .move(to: Point(1, 2)),
+            .line(to: Point(3, 4)),
+            .curve(to: Point(5, 6), control1: Point(7, 8), control2: Point(9, 10)),
+            .close,
+        ]
+        #expect(path.segments.array == expected)
+    }
+
+    @Test
+    func copyIsIndependent() {
+        var original = BezierPath(segments: square)
+        let copy = original.copy()
+        let equalBefore = original == copy
+        #expect(equalBefore)
+
+        original.line(to: Point(99, 99))
+        let equalAfter = original == copy
+        #expect(!equalAfter)
+        let (copyCount, originalCount) = (copy.count, original.count)
+        #expect(copyCount == square.count)
+        #expect(originalCount == square.count + 1)
+    }
+
+    @Test
+    func emptyPath() {
+        let path = BezierPath()
+        let isEmpty = path.isEmpty
+        #expect(isEmpty)
+        var visited = 0
+        for _ in path { visited += 1 }
+        #expect(visited == 0)
+    }
 }

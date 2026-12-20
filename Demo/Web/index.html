@@ -1,0 +1,577 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BezierPath in WebAssembly</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #fafafa;
+    --panel: #ffffff;
+    --text: #1d1d1f;
+    --muted: #6e6e73;
+    --rule: #e3e3e6;
+    --path: #2563eb;
+    --fill: rgba(37, 99, 235, 0.08);
+    --handle: #9ca3af;
+    --line: #ea580c;
+    --hit: #dc2626;
+    --bounds: #10b981;
+    --result: #7c3aed;
+    --result-fill: rgba(124, 58, 237, 0.22);
+    --other: #0891b2;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #161618;
+      --panel: #1f1f22;
+      --text: #f2f2f4;
+      --muted: #a1a1a8;
+      --rule: #34343a;
+      --path: #60a5fa;
+      --fill: rgba(96, 165, 250, 0.10);
+      --handle: #6b7280;
+      --line: #fb923c;
+      --hit: #f87171;
+      --bounds: #34d399;
+      --result: #a78bfa;
+      --result-fill: rgba(167, 139, 250, 0.25);
+      --other: #22d3ee;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+  }
+  main { max-width: 960px; margin: 0 auto; padding: 32px 20px 48px; }
+  h1 { font-size: 24px; margin: 0 0 4px; letter-spacing: -0.01em; }
+  .lede { color: var(--muted); margin: 0 0 20px; max-width: 70ch; }
+  .source { margin: 0 0 8px; font-size: 14px; }
+  .source a { color: var(--path); text-decoration: none; }
+  .source a:hover { text-decoration: underline; }
+  .toolbar { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
+  .toolbar button {
+    font: inherit;
+    padding: 6px 14px;
+    border: 1px solid var(--rule);
+    border-radius: 999px;
+    background: var(--panel);
+    color: var(--text);
+    cursor: pointer;
+  }
+  .toolbar button[aria-pressed="true"] { border-color: var(--path); color: var(--path); }
+  .toolbar.ops button[aria-pressed="true"] { border-color: var(--result); color: var(--result); }
+  .toolbar .label { color: var(--muted); font-size: 13px; align-self: center; margin-right: 4px; min-width: 56px; }
+  .params { display: flex; gap: 20px; flex-wrap: wrap; align-items: center; min-height: 34px; margin-bottom: 12px; color: var(--muted); font-size: 13px; }
+  .params label { display: flex; gap: 8px; align-items: center; }
+  .params input[type=range] { width: 160px; accent-color: var(--result); }
+  .params output { color: var(--text); font-variant-numeric: tabular-nums; min-width: 3.5em; }
+  .params select { font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--rule); border-radius: 6px; padding: 2px 6px; }
+  .stage {
+    background: var(--panel);
+    border: 1px solid var(--rule);
+    border-radius: 12px;
+    overflow: hidden;
+  }
+  svg { display: block; width: 100%; height: auto; touch-action: none; user-select: none; }
+  .shape { fill: var(--fill); stroke: var(--path); stroke-width: 2.5; stroke-linejoin: round; }
+  .shape.open { fill: none; }
+  .shape.faint { fill: none; stroke-opacity: 0.35; stroke-width: 1.5; }
+  .other { fill: none; stroke: var(--other); stroke-width: 1.5; stroke-dasharray: 5 4; }
+  .result { fill: var(--result-fill); stroke: var(--result); stroke-width: 1.5; stroke-linejoin: round; }
+  .result.lines { fill: none; stroke-width: 4; stroke-linecap: round; }
+  .sample { fill: var(--result); stroke: var(--panel); stroke-width: 1.5; }
+  .knob.center { fill: var(--other); stroke: var(--panel); }
+  .arm { stroke: var(--handle); stroke-width: 1; }
+  .bounds { fill: none; stroke: var(--bounds); stroke-width: 1.5; stroke-dasharray: 6 4; }
+  .probe { stroke: var(--line); stroke-width: 2; }
+  .hit { fill: var(--hit); stroke: var(--panel); stroke-width: 2; }
+  .knob { cursor: grab; stroke-width: 1.5; }
+  .knob:active { cursor: grabbing; }
+  .knob.anchor { fill: var(--panel); stroke: var(--path); }
+  .knob.control { fill: var(--panel); stroke: var(--handle); }
+  .knob.end { fill: var(--line); stroke: var(--panel); }
+  .readout {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+    gap: 1px;
+    background: var(--rule);
+    border-top: 1px solid var(--rule);
+  }
+  .readout div { background: var(--panel); padding: 12px 16px; }
+  .readout dt { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+  .readout dd { margin: 2px 0 0; font-variant-numeric: tabular-nums; }
+  .key { display: flex; gap: 18px; flex-wrap: wrap; color: var(--muted); font-size: 13px; margin-top: 12px; }
+  .key span::before {
+    content: "";
+    display: inline-block;
+    width: 10px; height: 10px;
+    border-radius: 50%;
+    margin-right: 6px;
+    vertical-align: -1px;
+    background: var(--swatch);
+  }
+  .error { color: var(--hit); }
+  code { font-size: 13px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>BezierPath in WebAssembly</h1>
+  <p class="source"><a href="https://github.com/swhitty/swift-bezier-path">github.com/swhitty/swift-bezier-path</a></p>
+  <p class="lede">
+    The Swift library, compiled with Embedded Swift into a <span id="size">small</span> Wasm module that needs no runtime besides the browser.
+    Drag the points and pick an operation: on every move, Swift recomputes the result.
+    Hold Shift or ⌘ while dragging an anchor to bring its control points along.
+    JavaScript only draws it.
+  </p>
+
+  <div class="toolbar" id="presets"><span class="label">Shape</span></div>
+  <div class="toolbar ops" id="ops"><span class="label">Operation</span></div>
+  <div class="params" id="params"></div>
+
+  <div class="stage">
+    <svg id="canvas" viewBox="0 0 600 400" aria-label="Editable Bezier path">
+      <rect class="bounds" id="bounds"></rect>
+      <path class="shape" id="shape"></path>
+      <path class="other" id="other"></path>
+      <g id="result"></g>
+      <g id="arms"></g>
+      <line class="probe" id="probe"></line>
+      <g id="hits"></g>
+      <g id="knobs"></g>
+    </svg>
+    <dl class="readout">
+      <div><dt id="label-a">Bounds</dt><dd id="out-a">–</dd></div>
+      <div><dt id="label-b">Crossings</dt><dd id="out-b">–</dd></div>
+      <div><dt>Swift time per update</dt><dd id="out-time">–</dd></div>
+    </dl>
+  </div>
+
+  <div class="key" id="key"></div>
+</main>
+
+<script type="module">
+// Shapes are points plus segments that refer to them by index, so a closed
+// shape's last curve and its start share one draggable point.
+const presets = {
+  Blob: {
+    points: [[150, 200], [150, 90], [260, 60], [320, 90], [400, 130], [470, 70], [480, 170],
+             [490, 270], [400, 330], [300, 320], [190, 310], [150, 290]],
+    segments: [["M", 0], ["C", 1, 2, 3], ["C", 4, 5, 6], ["C", 7, 8, 9], ["C", 10, 11, 0], ["Z"]],
+  },
+  Wave: {
+    points: [[60, 220], [140, 40], [220, 40], [300, 200], [380, 360], [460, 360], [540, 180]],
+    segments: [["M", 0], ["C", 1, 2, 3], ["C", 4, 5, 6]],
+  },
+  Loop: {
+    points: [[110, 330], [570, 30], [30, 30], [490, 330]],
+    segments: [["M", 0], ["C", 1, 2, 3]],
+  },
+  Star: {
+    points: Array.from({ length: 10 }, (_, i) => {
+      const r = i % 2 ? 70 : 165, a = -Math.PI / 2 + (i * Math.PI) / 5;
+      return [300 + r * Math.cos(a), 200 + r * Math.sin(a)];
+    }),
+    segments: [["M", 0], ...Array.from({ length: 9 }, (_, i) => ["L", i + 1]), ["Z"]],
+  },
+};
+
+const line = [[50, 110], [560, 280]];
+const circle = { center: [420, 230], radius: 110 };
+let shape;
+
+// Operations: `code` matches `Operation` in Demo/Wasm/Exports.swift. `uses`
+// says which second shape is drawn and sent: the circle or the line.
+// `draw` is "fill" for areas, "lines" for open paths.
+const WARP_STYLES = ["Arc", "Bulge", "Flag", "Wave", "Inflate", "Twist"];
+const operations = {
+  Crossings: { uses: "line" },
+  Union: { code: 0, uses: "circle", draw: "fill", params: [["Radius", 20, 200, 1, 110, "radius"]] },
+  Intersect: { code: 1, uses: "circle", draw: "fill", params: [["Radius", 20, 200, 1, 110, "radius"]] },
+  Subtract: { code: 2, uses: "circle", draw: "fill", params: [["Radius", 20, 200, 1, 110, "radius"]] },
+  XOR: { code: 3, uses: "circle", draw: "fill", params: [["Radius", 20, 200, 1, 110, "radius"]] },
+  Knife: { code: 4, uses: "line", draw: "pieces" },
+  Offset: { code: 5, draw: "fill", params: [["Distance", -40, 40, 1, 14]] },
+  Stroke: { code: 6, draw: "fill", params: [["Width", 2, 60, 1, 24]] },
+  Brush: { code: 7, draw: "fill", params: [["Width", 2, 80, 1, 40]] },
+  Dash: { code: 8, draw: "lines", params: [["Dash", 2, 60, 1, 26], ["Gap", 2, 60, 1, 14]] },
+  "Round corners": { code: 9, draw: "fill", params: [["Radius", 0, 120, 1, 36]] },
+  Warp: { code: 10, draw: "fill", params: [["Bend", -1, 1, 0.05, 0.5], ["Style", 0, 5, 1, 0, "style"]] },
+  "Trim & measure": { code: 11, draw: "lines", samples: true, params: [["From", 0, 1, 0.01, 0.1], ["To", 0, 1, 0.01, 0.8], ["Points", 2, 40, 1, 12, "samples"]] },
+};
+let mode = "Crossings";
+// Per operation, the parameter values: kept when switching back.
+const values = {};
+for (const [name, op] of Object.entries(operations)) values[name] = (op.params ?? []).map((p) => p[4]);
+
+const $ = (id) => document.getElementById(id);
+const svg = $("canvas");
+const NS = "http://www.w3.org/2000/svg";
+
+// --- Wasm --------------------------------------------------------------
+
+const MAX_DOUBLES = 1024;
+const MAX_HITS = 64;
+let wasm, input, other, output, outputCapacity = 1 << 16;
+
+// The module's only import: Swift seeds its hashing with random bytes.
+// Anything else it might ask WASI for reports ENOSYS.
+const wasi = new Proxy({
+  random_get(pointer, length) {
+    crypto.getRandomValues(new Uint8Array(wasm.memory.buffer, pointer, length));
+    return 0;
+  },
+}, { get: (target, name) => target[name] ?? (() => 52) });
+
+async function load() {
+  const response = await fetch("BezierPath.wasm");
+  if (!response.ok) throw new Error(`BezierPath.wasm: HTTP ${response.status}. Run Demo/build.sh first.`);
+  const bytes = await response.arrayBuffer();
+  $("size").textContent = `${(bytes.byteLength / 1024).toFixed(1)} KB`;
+  const { instance } = await WebAssembly.instantiate(bytes, { wasi_snapshot_preview1: wasi });
+  wasm = instance.exports;
+  wasm._initialize();
+  input = wasm.bp_alloc(MAX_DOUBLES);
+  other = wasm.bp_alloc(MAX_DOUBLES);
+  output = wasm.bp_alloc(outputCapacity);
+}
+
+// A fresh view each time: growing Wasm memory detaches old ones.
+const doubles = (pointer, count) => new Float64Array(wasm.memory.buffer, pointer, count);
+
+// Command codes match Demo/Wasm/Exports.swift.
+function encode(s) {
+  const out = [];
+  for (const [kind, ...refs] of s.segments) {
+    out.push({ M: 0, L: 1, C: 2, Z: 3 }[kind]);
+    for (const i of refs) out.push(...s.points[i]);
+  }
+  return out;
+}
+
+// The circle as four cubics, and the line as an open path.
+function circleShape() {
+  const [cx, cy] = circle.center, r = circle.radius, k = 0.5522847498307936 * r;
+  return {
+    points: [[cx + r, cy], [cx + r, cy + k], [cx + k, cy + r], [cx, cy + r], [cx - k, cy + r], [cx - r, cy + k],
+             [cx - r, cy], [cx - r, cy - k], [cx - k, cy - r], [cx, cy - r], [cx + k, cy - r], [cx + r, cy - k]],
+    segments: [["M", 0], ["C", 1, 2, 3], ["C", 4, 5, 6], ["C", 7, 8, 9], ["C", 10, 11, 0], ["Z"]],
+  };
+}
+const lineShape = () => ({ points: line, segments: [["M", 0], ["L", 1]] });
+
+// Runs `body` repeatedly for about 30 ms and returns its result and the
+// time per call in microseconds.
+function timed(body) {
+  let result, runs = 0;
+  const start = performance.now();
+  do { result = body(); runs++; } while (performance.now() - start < 30 && runs < 500);
+  return { result, micros: ((performance.now() - start) * 1000) / runs };
+}
+
+function crossings(commands) {
+  const [[x0, y0], [x1, y1]] = line;
+  const { result: count, micros } = timed(() => {
+    wasm.bp_bounds(input, commands.length, output);
+    return wasm.bp_intersections(input, commands.length, x0, y0, x1, y1, output + 32, MAX_HITS - 2);
+  });
+  // Read after the loop: bp_intersections writes past the bounds' 4 doubles.
+  const box = [...doubles(output, 4)];
+  const hits = [...doubles(output + 32, Math.min(count, MAX_HITS - 2) * 2)];
+  return { box, hits, count, micros };
+}
+
+// Runs an operation, growing the output buffer if the result needs more.
+function operate(code, commands, otherCommands, p0, p1) {
+  doubles(other, otherCommands.length).set(otherCommands);
+  const call = () => wasm.bp_operate(code, input, commands.length, other, otherCommands.length, p0, p1, output, outputCapacity);
+  let { result: needed, micros } = timed(call);
+  if (needed > outputCapacity) {
+    wasm.bp_free(output);
+    outputCapacity = needed * 2;
+    output = wasm.bp_alloc(outputCapacity);
+    needed = call();
+  }
+  return { values: [...doubles(output, Math.max(needed, 0))], micros };
+}
+
+// Turns result commands into SVG path data, one string per piece.
+function decode(values) {
+  const pieces = [];
+  let d = "", segments = 0;
+  for (let i = 0; i < values.length;) {
+    const code = values[i++];
+    const take = (n) => { const v = values.slice(i, i + n).map((x) => +x.toFixed(2)); i += n; return v.join(" "); };
+    switch (code) {
+      case 0: d += `M${take(2)} `; break;
+      case 1: d += `L${take(2)} `; segments++; break;
+      case 2: d += `C${take(6)} `; segments++; break;
+      case 4: d += `Q${take(4)} `; segments++; break;
+      case 3: d += "Z "; break;
+      case 5: pieces.push(d); d = ""; break;
+      default: i = values.length;
+    }
+  }
+  if (d) pieces.push(d);
+  return { pieces, segments };
+}
+
+// --- Drawing -----------------------------------------------------------
+
+function pathData(s) {
+  return s.segments.map(([kind, ...refs]) =>
+    kind + refs.map((i) => s.points[i].join(" ")).join(" ")).join(" ");
+}
+
+const PIECE_HUES = [262, 199, 142, 32, 340, 48, 290, 170];
+
+function render() {
+  const op = operations[mode];
+  const closed = shape.segments.some(([kind]) => kind === "Z");
+  $("shape").setAttribute("d", pathData(shape));
+  $("shape").classList.toggle("open", !closed);
+  $("shape").classList.toggle("faint", mode !== "Crossings");
+
+  // Handles run from each control point to the anchor it belongs to.
+  const arms = [];
+  let previous = null;
+  for (const [kind, ...refs] of shape.segments) {
+    if (kind === "C") arms.push([previous, refs[0]], [refs[1], refs[2]]);
+    if (refs.length) previous = refs[refs.length - 1];
+  }
+  $("arms").innerHTML = arms.map(([a, b]) => {
+    const [[x1, y1], [x2, y2]] = [shape.points[a], shape.points[b]];
+    return `<line class="arm" x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}"/>`;
+  }).join("");
+
+  const [[lx0, ly0], [lx1, ly1]] = line;
+  Object.entries({ x1: lx0, y1: ly0, x2: lx1, y2: ly1 })
+    .forEach(([k, v]) => $("probe").setAttribute(k, v));
+  $("probe").style.display = op.uses === "line" ? "" : "none";
+  $("other").setAttribute("d", op.uses === "circle" ? pathData(circleShape()) : "");
+
+  const commands = encode(shape);
+  doubles(input, commands.length).set(commands);
+  const f = (n) => n.toFixed(1);
+  let micros;
+
+  if (mode === "Crossings") {
+    const result = crossings(commands);
+    const [minX, minY, maxX, maxY] = result.box;
+    Object.entries({ x: minX, y: minY, width: maxX - minX, height: maxY - minY })
+      .forEach(([k, v]) => $("bounds").setAttribute(k, v));
+    let dots = "";
+    for (let i = 0; i < result.hits.length; i += 2) {
+      dots += `<circle class="hit" cx="${result.hits[i]}" cy="${result.hits[i + 1]}" r="6"/>`;
+    }
+    $("hits").innerHTML = dots;
+    $("result").innerHTML = "";
+    readout("Bounds", `(${f(minX)}, ${f(minY)}) – (${f(maxX)}, ${f(maxY)})`, "Crossings", String(result.count));
+    micros = result.micros;
+  } else {
+    $("bounds").setAttribute("width", 0);
+    $("hits").innerHTML = "";
+    const v = values[mode];
+    const otherCommands = op.uses === "circle" ? encode(circleShape()) : op.uses === "line" ? encode(lineShape()) : [];
+    const [p0, p1] = mode === "Warp" ? [v[0], v[1]] : [v[0] ?? 0, v[1] ?? 0];
+    const run = operate(op.code, commands, otherCommands, p0, p1);
+    micros = run.micros;
+    const { pieces, segments } = decode(run.values);
+    let html = "";
+    if (op.draw === "pieces") {
+      pieces.forEach((d, k) => {
+        const hue = PIECE_HUES[k % PIECE_HUES.length];
+        html += `<path class="result" d="${d}" style="fill: hsl(${hue} 75% 55% / 0.35); stroke: hsl(${hue} 70% 45%)"/>`;
+      });
+    } else {
+      html = pieces.map((d) => `<path class="result${op.draw === "lines" ? " lines" : ""}" d="${d}"/>`).join("");
+    }
+    let extra = "";
+    if (op.samples) {
+      // Evenly spaced points along the whole path, from PathMeasure.
+      const points = operate(12, commands, [], v[2], 0).values;
+      for (let i = 0; i + 2 < points.length; i += 3) {
+        html += `<circle class="sample" cx="${points[i + 1]}" cy="${points[i + 2]}" r="4.5"/>`;
+      }
+      extra = `, ${points.length / 3} points`;
+    }
+    $("result").innerHTML = html;
+    readout("Result", `${segments} segments${extra}`, op.draw === "pieces" ? "Pieces" : "Subpaths", String(
+      op.draw === "pieces" ? pieces.length : (pieces[0]?.match(/M/g)?.length ?? 0)));
+  }
+  $("out-time").textContent = `${micros < 1 ? micros.toFixed(2) : micros < 100 ? micros.toFixed(1) : Math.round(micros)} µs`;
+}
+
+function readout(labelA, a, labelB, b) {
+  $("label-a").textContent = labelA;
+  $("out-a").textContent = a;
+  $("label-b").textContent = labelB;
+  $("out-b").textContent = b;
+}
+
+// Knobs are created once per shape and operation, and moved in place while
+// dragging.
+function buildKnobs() {
+  const controls = new Set();
+  for (const [kind, ...refs] of shape.segments) if (kind === "C") controls.add(refs[0]).add(refs[1]);
+
+  // Each anchor's own control points: the first control of the curve that
+  // leaves it and the second control of the curve that ends at it.
+  const handles = shape.points.map(() => []);
+  let previous = null;
+  for (const [kind, ...refs] of shape.segments) {
+    if (kind === "C") { handles[previous].push(refs[0]); handles[refs[2]].push(refs[1]); }
+    if (refs.length) previous = refs[refs.length - 1];
+  }
+
+  const knobs = $("knobs");
+  knobs.replaceChildren();
+  const els = shape.points.map((p, i) => {
+    const control = controls.has(i);
+    const el = document.createElementNS(NS, control ? "rect" : "circle");
+    el.setAttribute("class", `knob ${control ? "control" : "anchor"}`);
+    if (control) { el.setAttribute("width", 10); el.setAttribute("height", 10); }
+    else el.setAttribute("r", 6);
+    knobs.append(el);
+    return el;
+  });
+  shape.points.forEach((p, i) => {
+    const control = controls.has(i);
+    const attached = control ? [] : handles[i].map((c) => [shape.points[c], els[c]]);
+    draggable(els[i], p, control, attached);
+  });
+  const uses = operations[mode].uses;
+  const extras = uses === "line" ? line.map((p) => [p, "end"]) : uses === "circle" ? [[circle.center, "center"]] : [];
+  for (const [p, kind] of extras) {
+    const el = document.createElementNS(NS, "circle");
+    el.setAttribute("class", `knob ${kind}`);
+    el.setAttribute("r", 7);
+    knobs.append(el);
+    draggable(el, p, false);
+  }
+}
+
+function place(el, [x, y], square) {
+  if (square) { el.setAttribute("x", x - 5); el.setAttribute("y", y - 5); }
+  else { el.setAttribute("cx", x); el.setAttribute("cy", y); }
+}
+
+const clampX = (x) => Math.max(0, Math.min(600, x));
+const clampY = (y) => Math.max(0, Math.min(400, y));
+
+// `attached` lists an anchor's control points as [point, knob] pairs: with
+// Shift or Command held, they move by the same amount as the anchor.
+function draggable(el, point, square, attached = []) {
+  place(el, point, square);
+  el.addEventListener("pointerdown", (event) => {
+    el.setPointerCapture(event.pointerId);
+    const toSVG = svg.getScreenCTM().inverse();
+    const move = (e) => {
+      const p = new DOMPoint(e.clientX, e.clientY).matrixTransform(toSVG);
+      const x = clampX(p.x), y = clampY(p.y);
+      if (e.shiftKey || e.metaKey) {
+        for (const [q, qel] of attached) {
+          q[0] = clampX(q[0] + x - point[0]);
+          q[1] = clampY(q[1] + y - point[1]);
+          place(qel, q, true);
+        }
+      }
+      point[0] = x;
+      point[1] = y;
+      place(el, point, square);
+      render();
+    };
+    const up = () => {
+      el.removeEventListener("pointermove", move);
+      el.removeEventListener("pointerup", up);
+    };
+    el.addEventListener("pointermove", move);
+    el.addEventListener("pointerup", up);
+  });
+}
+
+// --- Controls ----------------------------------------------------------
+
+function buildParams() {
+  const box = $("params");
+  box.replaceChildren();
+  const op = operations[mode];
+  (op.params ?? []).forEach(([name, min, max, step, , role], k) => {
+    const label = document.createElement("label");
+    label.append(name);
+    if (role === "style") {
+      const select = document.createElement("select");
+      WARP_STYLES.forEach((style, i) => select.append(new Option(style, i, false, i === values[mode][k])));
+      select.addEventListener("input", () => { values[mode][k] = +select.value; render(); });
+      label.append(select);
+    } else {
+      const input = Object.assign(document.createElement("input"), { type: "range", min, max, step, value: values[mode][k] });
+      const shown = document.createElement("output");
+      const show = () => { shown.textContent = step < 1 ? (+input.value).toFixed(2) : input.value; };
+      input.addEventListener("input", () => {
+        values[mode][k] = +input.value;
+        if (role === "radius") circle.radius = +input.value;
+        show();
+        render();
+      });
+      show();
+      label.append(input, shown);
+    }
+    box.append(label);
+  });
+  if (op.uses === "circle") circle.radius = values[mode][0];
+
+  const key = {
+    Crossings: [["--bounds", "bounds (Swift)"], ["--hit", "crossings (Swift)"], ["--line", "line, drag its ends"]],
+    circle: [["--result", "result (Swift)"], ["--other", "circle, drag its centre"]],
+    line: [["--result", "pieces (Swift)"], ["--line", "knife, drag its ends"]],
+  }[mode === "Crossings" ? "Crossings" : op.uses ?? ""] ?? [["--result", "result (Swift)"]];
+  $("key").innerHTML = key.map(([v, text]) => `<span style="--swatch: var(${v})">${text}</span>`).join("");
+}
+
+function chooseOperation(name) {
+  mode = name;
+  document.querySelectorAll("#ops button")
+    .forEach((b) => b.setAttribute("aria-pressed", b.textContent === name));
+  buildParams();
+  buildKnobs();
+  render();
+}
+
+function choose(name) {
+  const preset = presets[name];
+  shape = { points: preset.points.map((p) => [...p]), segments: preset.segments };
+  document.querySelectorAll("#presets button")
+    .forEach((b) => b.setAttribute("aria-pressed", b.textContent === name));
+  buildKnobs();
+  render();
+}
+
+try {
+  await load();
+  for (const name of Object.keys(presets)) {
+    const button = document.createElement("button");
+    button.textContent = name;
+    button.addEventListener("click", () => choose(name));
+    $("presets").append(button);
+  }
+  for (const name of Object.keys(operations)) {
+    const button = document.createElement("button");
+    button.textContent = name;
+    button.addEventListener("click", () => chooseOperation(name));
+    $("ops").append(button);
+  }
+  choose("Blob");
+  chooseOperation("Crossings");
+} catch (error) {
+  document.querySelector(".lede").innerHTML = `<span class="error">${error.message}</span>`;
+  console.error(error);
+}
+</script>
+</body>
+</html>
