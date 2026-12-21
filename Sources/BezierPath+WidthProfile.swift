@@ -48,6 +48,10 @@ import Glibc
 import Musl
 #elseif canImport(WASILibc)
 import WASILibc
+#elseif canImport(Android)
+import Android
+#elseif canImport(ucrt)
+import ucrt
 #endif
 
 /// Widths along a stroke: stops at fractions of each subpath's length, from

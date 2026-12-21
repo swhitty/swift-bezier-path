@@ -45,6 +45,10 @@ import Glibc
 import Musl
 #elseif canImport(WASILibc)
 import WASILibc
+#elseif canImport(Android)
+import Android
+#elseif canImport(ucrt)
+import ucrt
 #endif
 
 public extension SegmentContainer where Self: ~Copyable {
