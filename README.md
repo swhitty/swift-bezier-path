@@ -1,3 +1,8 @@
+[![Build](https://github.com/swhitty/swift-bezier-path/actions/workflows/build.yml/badge.svg)](https://github.com/swhitty/swift-bezier-path/actions/workflows/build.yml)
+[![Codecov](https://codecov.io/gh/swhitty/swift-bezier-path/graphs/badge.svg)](https://codecov.io/gh/swhitty/swift-bezier-path)
+[![Platforms](https://img.shields.io/endpoint?url=https%3A%2F%2Fswiftpackageindex.com%2Fapi%2Fpackages%2Fswhitty%2Fswift-bezier-path%2Fbadge%3Ftype%3Dplatforms)](https://swiftpackageindex.com/swhitty/swift-bezier-path)
+[![Swift 6.4](https://img.shields.io/endpoint?url=https%3A%2F%2Fswiftpackageindex.com%2Fapi%2Fpackages%2Fswhitty%2Fswift-bezier-path%2Fbadge%3Ftype%3Dswift-versions)](https://swiftpackageindex.com/swhitty/swift-bezier-path)
+
 # BezierPath
 
 Fast, full-featured Bézier paths in pure Swift: boolean operations that keep curves, strokes, offsets, dashes, intersections, curve fitting and more. Boolean operations run 2–4× faster than CoreGraphics. It needs no Foundation, so it runs everywhere from Apple platforms to WebAssembly and Embedded Swift, and [in your browser](https://whileloop.com/swift-bezier-path).

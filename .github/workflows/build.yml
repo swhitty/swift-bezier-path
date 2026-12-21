@@ -41,6 +41,22 @@ jobs:
       - name: Test
         run: swift test --skip-build --enable-code-coverage --xunit-output result.xml
         timeout-minutes: 3
+      - name: Gather code coverage
+        # one -object per test bundle, should a second test target be added
+        run: xcrun llvm-cov export -format="lcov" $(printf -- '-object %s ' .build/debug/*.xctest/Contents/MacOS/*) -instr-profile .build/debug/codecov/default.profdata > coverage_report.lcov
+      - name: Upload Coverage
+        uses: codecov/codecov-action@v7
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: ./coverage_report.lcov
+      - name: Upload Junit
+        # also after a failed test run, so Codecov lists the tests that failed
+        if: ${{ !cancelled() && hashFiles('result-swift-testing.xml') != '' }}
+        uses: codecov/codecov-action@v7
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          report_type: test_results
+          files: ./result-swift-testing.xml
       - name: 📄 Summary
         # also after a failed test run, to list the tests that failed
         if: ${{ !cancelled() && hashFiles('result-swift-testing.xml') != '' }}
