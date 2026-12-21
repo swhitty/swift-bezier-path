@@ -1,0 +1,163 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  # cancel superseded PR runs, but let every push to main finish
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # The tests compare against CoreGraphics and BezierKit, so they only run on
+  # macOS. Every other job builds the library without the tests.
+  xcode-27:
+    runs-on: xcode-27
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      - name: 🔍 Xcode Select
+        run: |
+          XCODE_PATH=`mdfind "kMDItemCFBundleIdentifier == 'com.apple.dt.Xcode' && kMDItemVersion = '27.0*'" -onlyin /Applications | head -1`
+          echo "DEVELOPER_DIR=$XCODE_PATH/Contents/Developer" >> $GITHUB_ENV
+      - name: Version
+        run: swift --version
+      - name: Build
+        run: |
+          set -o pipefail
+          NO_COLOR=1 swift build --build-tests --enable-code-coverage 2>&1 | tee build.log
+      - name: Find warnings
+        if: ${{ !cancelled() }}
+        uses: ./.github/actions/annotate-warnings
+        with:
+          log: build.log
+      - name: Test
+        run: swift test --skip-build --enable-code-coverage --xunit-output result.xml
+        timeout-minutes: 3
+      - name: 📄 Summary
+        # also after a failed test run, to list the tests that failed
+        if: ${{ !cancelled() && hashFiles('result-swift-testing.xml') != '' }}
+        uses: ./.github/actions/test-summary
+        with:
+          junit: result-swift-testing.xml
+          coverage: .build/debug/codecov/swift-bezier-path.json
+
+  linux_swift_6_4:
+    runs-on: ubuntu-latest
+    container: swift:6.4
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      - name: Version
+        run: swift --version
+      - name: Build
+        run: swift build
+
+  linux_swift_6_4_musl:
+    runs-on: ubuntu-latest
+    container: swift:6.4.4
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      - name: Version
+        run: swift --version
+      - name: Install SDK
+        # download with curl: swift sdk install aborted on exit after a remote download in 6.4.2
+        run: |
+          apt-get update && apt-get install -y curl
+          curl -sSL -o /tmp/static-sdk.tar.gz https://download.swift.org/swift-6.4.4-release/static-sdk/swift-6.4.4-RELEASE/swift-6.4.4-RELEASE_static-linux-0.1.0.artifactbundle.tar.gz
+          echo "3360d7f1266fa76c74dd5ab91faab000486d536b3fcebea7166e36580c398e2c  /tmp/static-sdk.tar.gz" | sha256sum -c
+          swift sdk install /tmp/static-sdk.tar.gz
+      - name: SDK List
+        run: swift sdk list
+      - name: Build
+        run: swift build --swift-sdk x86_64-swift-linux-musl
+
+  # A Wasm SDK only works with the swift.org toolchain of exactly the same
+  # version: move the container and the SDK together, as in README.md.
+  linux_swift_6_4_wasm:
+    runs-on: ubuntu-latest
+    container: swift:6.4.4
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      - name: Version
+        run: swift --version
+      - name: Install SDK
+        run: |
+          apt-get update && apt-get install -y curl
+          curl -sSL -o /tmp/wasm-sdk.tar.gz https://download.swift.org/swift-6.4.4-release/wasm-sdk/swift-6.4.4-RELEASE/swift-6.4.4-RELEASE_wasm.artifactbundle.tar.gz
+          echo "01e9c7af493f398d545050d5279901fff0fd9f3d0bd2fb345fd5ea862063a734  /tmp/wasm-sdk.tar.gz" | sha256sum -c
+          swift sdk install /tmp/wasm-sdk.tar.gz
+      - name: SDK List
+        run: swift sdk list
+      - name: Build WASI
+        run: swift build --swift-sdk swift-6.4.4-RELEASE_wasm --target BezierPath
+      - name: Build Embedded WASI
+        run: swift build --swift-sdk swift-6.4.4-RELEASE_wasm-embedded --target BezierPath --scratch-path .build/wasm-embedded
+
+  # Bare-metal Embedded Swift: no OS and no C library module, so the maths
+  # functions come from LibmShim.swift.
+  linux_swift_6_4_embedded:
+    runs-on: ubuntu-latest
+    container: swift:6.4.4
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      - name: Version
+        run: swift --version
+      - name: Build
+        run: swift build -c release --build-system native --triple armv7em-none-none-eabi -Xswiftc -enable-experimental-feature -Xswiftc Embedded --target BezierPath --scratch-path .build/embedded
+
+  linux_swift_6_4_android:
+    runs-on: ubuntu-latest
+    container: swift:6.4.4
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      - name: Version
+        run: swift --version
+      - name: Install NDK
+        run: |
+          apt-get update && apt-get install -y curl unzip
+          curl -sSL -o /tmp/ndk.zip https://dl.google.com/android/repository/android-ndk-r27d-linux.zip
+          unzip -q /tmp/ndk.zip -d /opt
+          echo "ANDROID_NDK_HOME=/opt/android-ndk-r27d" >> $GITHUB_ENV
+      - name: Install SDK
+        run: |
+          curl -sSL -o /tmp/android-sdk.tar.gz https://download.swift.org/swift-6.4.4-release/android-sdk/swift-6.4.4-RELEASE/swift-6.4.4-RELEASE_android.artifactbundle.tar.gz
+          echo "02cbb6152920de71709c135d21e4b6797ee136825f834ed68396246f4a20f770  /tmp/android-sdk.tar.gz" | sha256sum -c
+          swift sdk install /tmp/android-sdk.tar.gz
+          # SwiftPM installs under the user's home directory (/root), not $HOME
+          SDK_BUNDLE=$(find /root "$HOME" -maxdepth 3 -type d -name swift-6.4.4-RELEASE_android.artifactbundle -print -quit 2>/dev/null)
+          "$SDK_BUNDLE/swift-android/scripts/setup-android-sdk.sh"
+      - name: Build
+        # the same target the Swift Package Index builds
+        run: swift build --swift-sdk aarch64-unknown-linux-android28
+
+  windows_swift_6_4:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      - name: Install Swift
+        uses: SwiftyLab/setup-swift@latest
+        with:
+          swift-version: "6.4"
+      - name: Version
+        run: swift --version
+      - name: Build
+        run: swift build
